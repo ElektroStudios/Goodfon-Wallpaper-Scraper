@@ -157,6 +157,11 @@ This work relies on the following resources:
 
  - [.NET Framework](https://dotnet.microsoft.com/en-us/download/dotnet-framework)
  - [HtmlAgilityPack](https://html-agility-pack.net/)
+ - [GoodFon](https://www.goodfon.com/) and its contributing artists and photographers — wallpaper catalog and imagery.
+ - [Proton VPN for Windows](https://github.com/ProtonVPN/win-app) — external VPN client.
+ - [Paul Accisano](https://stackoverflow.com/a/5518286/1248295) — original C# `TBBUTTON` structure adapted to VB.NET in `ToolbarButton.vb` ([CC BY-SA 2.5](https://creativecommons.org/licenses/by-sa/2.5/)).
+ - [E235](https://stackoverflow.com/a/33784254/1248295) — original C# notification area example retained as a commented VB.NET adaptation in `UtilNotificationArea.vb` ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)).
+ - [Shell Tray Info - Arrange your system tray icons](https://www.codeproject.com/Articles/10807/Shell-Tray-Info-Arrange-your-system-tray-icons) — technical reference for the `TrayData64` structure.
 
 ## ⚠️ Disclaimer
 
