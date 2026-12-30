@@ -1,0 +1,181 @@
+# Build and test the Windows application and prepare its Inno Setup distribution.
+# Releases are never published automatically; draft mode requires manual publication.
+name: Publish Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      # build-only generates both packages without creating a tag or release.
+      # draft creates a draft release for manual review and publication.
+      mode:
+        description: Publication mode
+        type: choice
+        required: true
+        default: build-only
+        options:
+          - build-only
+          - draft
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          submodules: recursive
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
+
+      - name: Restore and build solution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $solution = 'Source/Goodfon Wallpaper Scraper.slnx'
+
+          # Follow AppVeyor's restore and build procedure, selecting the existing
+          # x64 configuration to match the installer and the test architecture.
+          & dotnet nuget locals all --clear
+          if ($LASTEXITCODE -ne 0) {
+              throw "NuGet cache cleanup failed: $LASTEXITCODE"
+          }
+          & dotnet restore $solution -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) {
+              throw "NuGet restore failed: $LASTEXITCODE"
+          }
+          & msbuild.exe $solution /p:Configuration=Release /p:Platform=x64 /p:GenerateResourceUsePreserializedResources=false /maxcpucount
+          if ($LASTEXITCODE -ne 0) {
+              throw "MSBuild failed: $LASTEXITCODE"
+          }
+
+      - name: Run existing unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $results = Join-Path $env:RUNNER_TEMP 'test-results'
+          New-Item -ItemType Directory -Path $results | Out-Null
+          $projects = @(
+              'Source/Goodfon Wallpaper Scraper.Tests/Goodfon Wallpaper Scraper.Tests.vbproj'
+          )
+          foreach ($project in $projects) {
+              $name = [IO.Path]::GetFileNameWithoutExtension($project)
+              $reportPath = Join-Path $results "$name.trx"
+
+              # Use the existing test project and its normal runner; no live application sessions.
+              & dotnet test $project -c Release -p:Platform=x64 --no-build --results-directory $results --logger "trx;LogFileName=$name.trx"
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Unit tests failed in ${name}: $LASTEXITCODE"
+              }
+
+              [xml]$report = Get-Content -LiteralPath $reportPath -Raw
+              $counters = $report.SelectSingleNode("//*[local-name()='ResultSummary']/*[local-name()='Counters']")
+              if ($null -eq $counters -or [int]$counters.GetAttribute('executed') -le 0 -or [int]$counters.GetAttribute('failed') -ne 0) {
+                  throw "No tests executed or test failures detected in $name."
+              }
+              Write-Host "$($name): $($counters.GetAttribute('passed')) passed, $($counters.GetAttribute('total')) total, $($counters.GetAttribute('notExecuted')) not executed."
+          }
+
+      - name: Resolve application output directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = 'Source/Goodfon Wallpaper Scraper/Goodfon Wallpaper Scraper.vbproj'
+          $source = (& msbuild.exe $project -nologo -p:Configuration=Release -p:Platform=x64 -p:GenerateResourceUsePreserializedResources=false -getProperty:TargetDir | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $source -PathType Container)) {
+              throw "Cannot resolve built application directory: $source"
+          }
+          "APPLICATION_OUTPUT_DIRECTORY=$source" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Stage application and tracked templates
+        shell: python
+        run: |
+          import os
+          import shutil
+          from pathlib import Path
+
+          workspace = Path(os.environ['GITHUB_WORKSPACE'])
+          project = workspace / 'Source/Goodfon Wallpaper Scraper'
+          source = Path(os.environ['APPLICATION_OUTPUT_DIRECTORY'])
+          target = Path(os.environ['RUNNER_TEMP']) / 'application'
+
+          required = (
+              'Goodfon Wallpaper Scraper.exe',
+              'Goodfon Wallpaper Scraper.exe.config',
+              'HtmlAgilityPack.dll',
+              'System.Text.Json.dll',
+          )
+          for name in required:
+              if not (source / name).is_file():
+                  raise FileNotFoundError(f'Required application file missing: {name}')
+
+          # Use the current project's complete runtime output, not old ZIP contents.
+          shutil.copytree(source, target)
+
+          # Preserve the configuration and manual copied by the project.
+          resources = (
+              'config/# NSFW preset.zip',
+              'config/Accounts.json',
+              'config/Forbidden Keywords.txt',
+              'config/Search Terms.txt',
+              'manual/Goodfon Wallpaper Scraper Manual.html',
+          )
+          for name in resources:
+              if (target / name).read_bytes() != (project / name).read_bytes():
+                  raise ValueError(f'Distributed resource differs from tracked source: {name}')
+
+          # Never package existing download history or downloaded wallpapers.
+          for name in ('cache', 'output'):
+              if (target / name).exists():
+                  raise ValueError(f'Unexpected generated user-data directory: {name}')
+
+          for name in ('cache/downloads history.txt', 'output/# README.txt'):
+              data = (workspace / 'Templates' / name).read_bytes()
+              if name.startswith('cache/') and data != bytes((239, 187, 191)):
+                  raise ValueError('The tracked history template must contain only the UTF-8 BOM.')
+              destination = target / name
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              destination.write_bytes(data)
+              print(f'Included tracked template: {name}')
+
+          print('Staged current application, configuration, manual and initial templates.')
+
+      - name: Upload application binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: application
+          path: ${{ runner.temp }}/application/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+  release:
+    needs: build
+    permissions:
+      contents: write
+    uses: ElektroStudios/Reusable-Workflows/.github/workflows/inno-setup-release.yml@main
+    with:
+      installer-archive: '# Inno Setup source-code.zip'
+      changelog-path: 'Docs/CHANGELOG.md'
+      # Read the file version from the managed executable.
+      executable: 'Goodfon Wallpaper Scraper.exe'
+
+      # All application files are staged from current build outputs and tracked resources.
+      replace-app-payload: false
+
+      # Preserve native libraries and runtime configuration, not development files.
+      remove-dotnet-development-files: true
+
+      asset-prefix: 'Goodfon Wallpaper Scraper'
+      installer-name-format: '{prefix} v{version} SETUP.exe'
+      archive-name-format: '{prefix} v{version} PORTABLE.zip'
+      artifact-name: application
+      mode: ${{ inputs.mode }}
