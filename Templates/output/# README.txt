@@ -1,0 +1,1 @@
+Downloaded wallpapers are saved in this folder.
