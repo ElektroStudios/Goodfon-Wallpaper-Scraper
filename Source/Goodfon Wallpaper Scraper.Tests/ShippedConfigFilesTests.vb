@@ -65,24 +65,56 @@ Public NotInheritable Class ShippedConfigFilesTests
 #Region " Tests "
 
     ''' <summary>
-    ''' Verifies that the shipped search terms file contains valid entries, without comments.
+    ''' Verifies that the shipped search terms file contains valid search terms
+    ''' or direct listing URLs, without comments or byte order marks.
     ''' </summary>
     <TestMethod>
     Public Sub SearchTermsFile_ContainsValidSearchTerms()
 
-        Dim terms As HashSet(Of String) = ShippedConfigFilesTests.ParseListFile("Search Terms.txt")
+        Dim terms As HashSet(Of String) =
+            ShippedConfigFilesTests.ParseListFile("Search Terms.txt")
 
-        Assert.IsTrue(terms.Count > 0, "The search terms file must contain at least one term.")
-        Assert.IsTrue(terms.Contains("cats"))
-        Assert.IsFalse(terms.Any(Function(term As String) term.StartsWith("#", StringComparison.Ordinal)))
-        Assert.IsFalse(terms.Any(Function(term As String) term.Length > 0 AndAlso term(0) = ChrW(&HFEFF)), "BOM leaked into a term.")
+        Assert.IsTrue(terms.Count > 0,
+                      "The search terms file must contain at least one entry.")
 
-        ' Every term must produce valid URLs.
+        Assert.IsFalse(terms.Any(Function(term As String) term.StartsWith("#", StringComparison.Ordinal)),
+                       "A comment leaked into the parsed search terms.")
+
+        Assert.IsFalse(terms.Any(Function(term As String) term.Length > 0 AndAlso term(0) = ChrW(&HFEFF)),
+                       "BOM leaked into a search term.")
+
         For Each term As String In terms
-            Assert.IsTrue(Uri.IsWellFormedUriString(UrlHelper.BuildTagUrl(term, 0), UriKind.Absolute), term)
-            Assert.IsTrue(Uri.IsWellFormedUriString(UrlHelper.BuildUserProfileUrl(term), UriKind.Absolute), term)
-            Assert.IsTrue(Uri.IsWellFormedUriString(UrlHelper.BuildSearchUrl(term), UriKind.Absolute), term)
+
+            Assert.IsFalse(String.IsNullOrWhiteSpace(term),
+                           "A search term cannot be empty or whitespace.")
+
+            If term.StartsWith("http", StringComparison.Ordinal) Then
+
+                Assert.IsTrue(Uri.IsWellFormedUriString(term, UriKind.Absolute),
+                              $"Invalid direct URL: {term}")
+
+                Assert.AreNotEqual(GoodfonUrlKind.Unknown,
+                                   UrlHelper.GetUrlKind(term),
+                                   $"Unrecognized listing URL: {term}")
+
+                Assert.IsTrue(Uri.IsWellFormedUriString(UrlHelper.BuildPageUrl(term, 2), UriKind.Absolute),
+                              $"Invalid pagination URL: {term}")
+
+            Else
+
+                Assert.IsTrue(Uri.IsWellFormedUriString(UrlHelper.BuildTagUrl(term, 0), UriKind.Absolute),
+                              $"Invalid tag URL for search term: {term}")
+
+                Assert.IsTrue(Uri.IsWellFormedUriString(UrlHelper.BuildUserProfileUrl(term), UriKind.Absolute),
+                              $"Invalid user profile URL for search term: {term}")
+
+                Assert.IsTrue(Uri.IsWellFormedUriString(UrlHelper.BuildSearchUrl(term), UriKind.Absolute),
+                              $"Invalid search URL for search term: {term}")
+
+            End If
+
         Next term
+
     End Sub
 
     ''' <summary>
